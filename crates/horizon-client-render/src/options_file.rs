@@ -508,6 +508,23 @@ impl Default for OptionsFile {
     }
 }
 
+/// The language a fresh options file starts in (cn build): `zh_cn` when the device or the POSIX
+/// locale speaks Chinese, `None` otherwise (the upstream `en_us` default). Android hands its
+/// locale over in `STARLING_LANG` (set by StarlingActivity.loadGame: `Locale.toLanguageTag()`,
+/// e.g. `zh-Hans-CN`), desktops in `LC_ALL`/`LC_MESSAGES`/`LANG`.
+pub fn system_language() -> Option<String> {
+    for name in ["STARLING_LANG", "LC_ALL", "LC_MESSAGES", "LANG"] {
+        let Ok(value) = std::env::var(name) else { continue };
+        if value.is_empty() {
+            continue;
+        }
+        if value.to_ascii_lowercase().starts_with("zh") {
+            return Some("zh_cn".to_owned());
+        }
+    }
+    None
+}
+
 impl OptionsFile {
     fn index(key: &str) -> Option<usize> {
         TABLE.iter().position(|d| d.key == key)
@@ -595,22 +612,6 @@ impl OptionsFile {
         self.string(&format!("key_{name}"))
     }
 
-/// The language a fresh options file starts in (cn build): `zh_cn` when the device or the POSIX
-/// locale speaks Chinese, `None` otherwise (the upstream `en_us` default). Android hands its
-/// locale over in `STARLING_LANG` (set by StarlingActivity.loadGame: `Locale.toLanguageTag()`,
-/// e.g. `zh-Hans-CN`), desktops in `LC_ALL`/`LC_MESSAGES`/`LANG`.
-pub fn system_language() -> Option<String> {
-    for name in ["STARLING_LANG", "LC_ALL", "LC_MESSAGES", "LANG"] {
-        let Ok(value) = std::env::var(name) else { continue };
-        if value.is_empty() {
-            continue;
-        }
-        if value.to_ascii_lowercase().starts_with("zh") {
-            return Some("zh_cn".to_owned());
-        }
-    }
-    None
-}
 
     /// `Options.load` on the text of an options file.
     pub fn parse(text: &str) -> Self {
