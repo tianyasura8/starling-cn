@@ -1,0 +1,114 @@
+name: starling-cn
+
+# 中文版 Starling（Horizon Android / arm64-v8a）的云端打包：
+#   1) tools/android_native_sdk.py prepare   —— 把游戏与 mod API 编成独立 Rust 库（原生 mod 的前提）
+#   2) tools/android_native_sdk.py mods      —— 把 cn-build/slashblade.hmod（拔刀剑）编成这个构建的原生库
+#   3) packaging/android/build_apk.py --dev  —— 出 starling-dev-0.8.0-arm64-v8a.apk（应用 ID 带 .dev 后缀，
+#                                              可与官方版共存；内置拔刀剑与中文界面，不依赖 .hmod 导入）
+#
+# 触发：推送到 cn 分支，或在 Actions 页面手动 workflow_dispatch。
+# 产物：artifact `starling-cn-apk`（apk 与 apk.zip，保留 30 天）。
+# 签名：优先用仓库 secrets 里的长期密钥（STARLING_CN_KEYSTORE_BASE64 / STARLING_CN_STORE_PASSWORD /
+#       STARLING_CN_KEY_PASSWORD，别名 starling-cn），以后的新包能覆盖安装旧包；
+#       没配 secret 时退回一次性 debug 密钥（能装，但不能覆盖更新）。
+on:
+  push:
+    branches: [cn]
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "构建 profile：quick（快，默认）或 fast（运行时更快但更吃内存、耗时更长）"
+        type: choice
+        default: quick
+        options: [quick, fast]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: starling-cn-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # JDK 25 编译原始导出器；d8 / apksigner 来自 build-tools。
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Install the build-tools, platform and NDK build_apk.py pins
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "build-tools;35.0.0" "platforms;android-36" "ndk;28.2.13676358" > /dev/null
+
+      - name: Install Rust for Android and cargo-ndk
+        run: |
+          # 与上游 android.yml 相同：tools/ci/rust-version 里 pin 的 Rust，带 rust-src（build_apk.py 要重编 std）
+          bash tools/ci/rustup_install.sh --profile minimal --component rust-src --target aarch64-linux-android
+          cargo install cargo-ndk --version 3.5.4 --locked
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: starling-cn-arm64
+          save-if: ${{ github.ref == 'refs/heads/cn' }}
+
+      - name: Unpack the signing key (if the secrets are set)
+        env:
+          KEYSTORE: ${{ secrets.STARLING_CN_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STARLING_CN_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.STARLING_CN_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then
+            echo "::warning::STARLING_CN_KEYSTORE_BASE64 未设置：本次用一次性 debug 密钥签名，之后不能覆盖更新"
+            exit 0
+          fi
+          mkdir -p target/android
+          printf '%s' "$KEYSTORE" | base64 -d > target/android/starling-cn.jks
+          {
+            echo "HORIZON_ANDROID_KEYSTORE=$PWD/target/android/starling-cn.jks"
+            echo "HORIZON_ANDROID_KEY_ALIAS=starling-cn"
+            echo "HORIZON_ANDROID_STORE_PASSWORD=$STORE_PASSWORD"
+            echo "HORIZON_ANDROID_KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Prepare native mod SDK (dylib crates, workspace members)
+        run: python3 tools/android_native_sdk.py prepare
+
+      - name: Build the game libraries and the SlashBlade native mod
+        env:
+          RUSTFLAGS: -C prefer-dynamic
+          PROFILE: ${{ inputs.profile || 'quick' }}
+        run: |
+          rm -rf target/native-libs
+          python3 tools/android_native_sdk.py mods target/native-libs \
+            cn-build/slashblade.hmod --profile "$PROFILE" --abi arm64-v8a
+          cat target/native-libs/native-mods.json
+
+      - name: Build the Chinese APK
+        env:
+          RUSTFLAGS: -C prefer-dynamic
+          STARLING_NATIVE_LIBS: ${{ github.workspace }}/target/native-libs
+          PROFILE: ${{ inputs.profile || 'quick' }}
+        run: |
+          python3 packaging/android/build_apk.py --abi arm64-v8a --profile "$PROFILE" --dev --no-build --zip
+          ls -lh target/android/starling-dev-*
+          sha256sum target/android/starling-dev-*.apk* || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: starling-cn-apk
+          path: |
+            target/android/starling-dev-*.apk
+            target/android/starling-dev-*.apk.zip
+          if-no-files-found: error
+          retention-days: 30
