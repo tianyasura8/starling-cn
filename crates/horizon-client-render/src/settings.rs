@@ -462,6 +462,12 @@ impl Settings {
                 ..Self::default()
             },
         };
+        // cn build: a Chinese device always starts in Chinese, even when an options.txt written by
+        // an earlier build still says `lang:en_us` (0.7.x and upstream defaulted to it). A language
+        // the player picked in the Language screen (anything but en_us) is kept as it is.
+        if settings.language == "en_us" && crate::options_file::system_language().is_some() {
+            settings.language = "zh_cn".to_owned();
+        }
         // Horizon's own key bindings live in horizon-extras.txt, not in options.txt.
         let emote = settings.extras.emote_key.clone();
         settings.keys.set("key.emote", &emote);
